@@ -30,6 +30,7 @@
  * Safe-data discipline: fixtures are synthetic; no prompts, answers beyond
  * the synthetic fixtures, evidence content, or secrets appear.
  */
+import { APICallError, RetryError } from "ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { GROUNDED_REFUSAL } from "@/lib/chat.schema";
@@ -108,9 +109,13 @@ const mocks = vi.hoisted(() => ({
   verifyAccessToken: vi.fn(),
 }));
 
-vi.mock("@/lib/retrieval/support-verifier.server", () => ({
-  verifyAnswerSupport: mocks.verifyAnswerSupport,
-}));
+vi.mock("@/lib/retrieval/support-verifier.server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/retrieval/support-verifier.server")>();
+  return {
+    ...actual,
+    verifyAnswerSupport: mocks.verifyAnswerSupport,
+  };
+});
 
 vi.mock("ai", async (importOriginal) => {
   const actual = await importOriginal<typeof import("ai")>();
@@ -967,6 +972,39 @@ describe("chat route: bounded generation", () => {
     } finally {
       generation.timeoutMs = original;
     }
+  });
+
+  it("logs underlying status, provider classification, and retry-after for AI_RetryError without leaking response body", async () => {
+    const apiErr = new APICallError({
+      message: "Resource exhausted",
+      url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent",
+      requestBodyValues: {},
+      statusCode: 429,
+      responseHeaders: { "retry-after": "12" },
+      responseBody: JSON.stringify({
+        error: { status: "RESOURCE_EXHAUSTED", message: "private raw detail" },
+      }),
+      isRetryable: true,
+    });
+    const retryErr = new RetryError({
+      message: "Failed after 3 attempts",
+      reason: "maxRetriesExceeded",
+      errors: [apiErr],
+    });
+    mocks.generateText.mockRejectedValueOnce(retryErr);
+
+    const response = await POST({ request: makeRequest() });
+    expect(response.status).toBe(503);
+
+    const logCall = mocks.logEvent.mock.calls.find((call) => call[1] === "chat.generation_failed");
+    expect(logCall).toBeDefined();
+    expect(logCall![3]).toMatchObject({
+      error: "AI_RetryError",
+      status: 429,
+      provider_status: "RESOURCE_EXHAUSTED",
+      retry_after_ms: 12000,
+    });
+    expect(JSON.stringify(logCall![3])).not.toContain("private raw detail");
   });
 });
 

@@ -7,7 +7,10 @@ import {
   summaryQuestion,
 } from "@/lib/retrieval/conflicts";
 import { hasComparisonCoverage } from "@/lib/retrieval/coverage";
-import { verifyAnswerSupport } from "@/lib/retrieval/support-verifier.server";
+import {
+  verifyAnswerSupport,
+  verifierErrorMetadata,
+} from "@/lib/retrieval/support-verifier.server";
 import {
   GatewayError,
   createAiSdkProvider,
@@ -38,6 +41,7 @@ import type { Database } from "@/integrations/supabase/types";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   APICallError,
+  RetryError,
   createUIMessageStream,
   createUIMessageStreamResponse,
   generateText,
@@ -625,14 +629,33 @@ export const Route = createFileRoute("/api/chat")({
               candidate = generated.text;
             }
           } catch (error) {
-            const apiCallError = APICallError.isInstance(error) ? error : undefined;
+            const underlyingError =
+              (RetryError.isInstance(error) ? error.lastError : undefined) ??
+              (error && typeof error === "object" && "lastError" in error
+                ? (error as { lastError?: unknown }).lastError
+                : undefined) ??
+              error;
+            const errorMetadata = verifierErrorMetadata(underlyingError);
+            const apiCallError = APICallError.isInstance(underlyingError)
+              ? underlyingError
+              : APICallError.isInstance(error)
+                ? error
+                : undefined;
             const providerStatus =
-              apiCallError?.statusCode ?? (error as { statusCode?: number })?.statusCode;
+              errorMetadata.httpStatus ??
+              apiCallError?.statusCode ??
+              (error as { statusCode?: number } | null)?.statusCode;
             logEvent("error", "chat.generation_failed", requestId, {
               user_id: userId,
               model: provider.chatModel,
               error: error instanceof Error ? error.name : "unknown",
               ...(providerStatus !== undefined ? { status: providerStatus } : {}),
+              ...(errorMetadata.providerClassification
+                ? { provider_status: errorMetadata.providerClassification }
+                : {}),
+              ...(errorMetadata.retryAfterMs !== undefined
+                ? { retry_after_ms: errorMetadata.retryAfterMs }
+                : {}),
             });
             // The CALLER SIGNAL is the tiebreaker — NOT the error shape. The
             // linked controller aborts for the deadline too, and the provider

@@ -48,7 +48,7 @@ const unavailable = (statusCode = 503, responseHeaders = {}) =>
 describe("bounded support verifier retries", () => {
   it("rejects a late success even when the deadline timer was delayed", async () => {
     mocks.generateText.mockImplementation(async () => {
-      vi.setSystemTime(Date.now() + 16000);
+      vi.setSystemTime(Date.now() + 31000);
       return { text: "SUPPORTED" };
     });
     const { run, metadata } = await setup();
@@ -136,7 +136,7 @@ describe("bounded support verifier retries", () => {
     );
     const { run, metadata } = await setup();
     const result = run();
-    await vi.advanceTimersByTimeAsync(15001);
+    await vi.advanceTimersByTimeAsync(30001);
     expect(await result).toBe(false);
     expect(metadata).toHaveBeenLastCalledWith(
       expect.objectContaining({ outcome: "timeout", attempts: 1 }),

@@ -23,7 +23,7 @@ export type SupportMetadata = {
   providerClassification?: string | undefined;
   retryAfterMs?: number | undefined;
 };
-const TOTAL_MS = 15_000;
+const TOTAL_MS = 30_000;
 const MAX_ATTEMPTS = 3;
 // No waiting-room queue. All attempts share these two process-local slots.
 let active = 0;
